@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 GEMINI_MODELS = [m.strip() for m in os.getenv(
-    "GEMINI_MODELS", "gemini-2.5-flash,gemini-flash-latest,gemini-2.0-flash").split(",") if m.strip()]
+    "GEMINI_MODELS", "gemini-3.6-flash,gemini-3.5-flash,gemini-3.7-flash,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-flash-latest").split(",") if m.strip()]
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 VOICE = os.getenv("VOICE", "ar-SA-ZariyahNeural")
 VOICE_RATE = os.getenv("VOICE_RATE", "+0%")
@@ -136,7 +136,7 @@ def ask_gemini(prompt):
     last = None
     for model in GEMINI_MODELS:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        for attempt in range(4):
+        for attempt in range(3):
             try:
                 r = requests.post(url, json=body, timeout=120,
                                   headers={"x-goog-api-key": GEMINI_API_KEY,
@@ -613,7 +613,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(TMP, exist_ok=True)
     part = monthly_part_for(d)
-    mode = MODE
+    mode = MODE if MODE in ("auto", "daily", "monthly") else "auto"
     if mode == "auto":
         mode = "monthly" if part else "daily"
     if mode == "monthly" and not part:
