@@ -3,7 +3,7 @@ name: Zodiac Bot
 on:
   schedule:
     # 03:17 UTC = 06:17 Damascus (UTC+3) = 04:17 Berlin
-    - cron: "17 3 * * *"
+    - cron: "17 17 * * *"
   workflow_dispatch:
     inputs:
       mode:
