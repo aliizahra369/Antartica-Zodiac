@@ -9,6 +9,7 @@ Antartica Zodiac Bot
     * February: 26, 27, 28 (always, also in leap years)
   On those 3 days only the monthly videos are made (MONTHLY_ALSO_DAILY=0).
 - Female voice (edge-tts), vertical 1080x1920 for TikTok.
+- Runs in the evening and makes the videos for TOMORROW (DAY_OFFSET=1).
 - Output: out/*.mp4 + out/*_caption.txt (title, description, hashtags).
 Date/time: Damascus time (UTC+3).
 """
@@ -31,6 +32,7 @@ FORCE_DATE = os.getenv("FORCE_DATE", "").strip()          # YYYY-MM-DD (test)
 MONTHLY_PART = os.getenv("MONTHLY_PART", "").strip()      # 1|2|3 (test, with MODE=monthly)
 ONLY = os.getenv("ONLY", "").strip().lower()              # e.g. "fire" or "aries" (test: one video)
 MONTHLY_ALSO_DAILY = os.getenv("MONTHLY_ALSO_DAILY", "0") == "1"
+DAY_OFFSET = int(os.getenv("DAY_OFFSET", "1"))            # 1 = make videos for tomorrow
 
 W, H = 1080, 1920
 OUT = "out"
@@ -86,7 +88,7 @@ def log(*a):
 def today_damascus():
     if FORCE_DATE:
         return datetime.strptime(FORCE_DATE, "%Y-%m-%d").date()
-    return datetime.now(DAMASCUS).date()
+    return datetime.now(DAMASCUS).date() + timedelta(days=DAY_OFFSET)
 
 
 def monthly_part_for(d: date):
