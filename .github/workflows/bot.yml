@@ -2,6 +2,7 @@ name: Zodiac Bot
 
 on:
   schedule:
+    # 17:17 UTC = 18:17 Berlin (winter) = 20:17 Damascus -> videos for tomorrow
     - cron: "17 17 * * *"
   workflow_dispatch:
     inputs:
@@ -9,14 +10,17 @@ on:
         description: "auto / daily / monthly"
         default: "auto"
       only:
-        description: "Test one video only (fire, earth, air, water, aries ...). Empty = all"
+        description: "Test one video only (e.g. fire, earth, air, water, aries ...). Empty = all"
         default: ""
       force_date:
         description: "Test date YYYY-MM-DD (empty = today)"
         default: ""
       monthly_part:
-        description: "Monthly part 1/2/3 (only with mode=monthly)"
+        description: "Monthly part 1/2/3 (only with mode=monthly, empty = auto)"
         default: ""
+      publish:
+        description: "Publish to Facebook + Instagram? (yes / no)"
+        default: "no"
 
 jobs:
   zodiac:
@@ -47,6 +51,10 @@ jobs:
           MONTHLY_PART: ${{ github.event.inputs.monthly_part }}
           VOICE: "ar-SA-ZariyahNeural"
           MONTHLY_ALSO_DAILY: "0"
+          PUBLISH: ${{ github.event.inputs.publish || 'yes' }}
+          FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
         run: python bot.py
 
       - name: Upload videos
