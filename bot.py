@@ -145,7 +145,7 @@ def ask_gemini(prompt):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for attempt in range(3):
             try:
-                r = requests.post(url, json=body, timeout=120,
+                r = requests.post(url, json=body, timeout=90,
                                   headers={"x-goog-api-key": GEMINI_API_KEY,
                                            "Content-Type": "application/json"})
                 if r.status_code in (429, 500, 502, 503, 504):
@@ -511,7 +511,7 @@ SUBSCRIBE = ("هذه التوقعات للترفيه فقط. إذا أعجبك �
 def fb_upload(video, caption):
     if not (FB_TOKEN and FB_PAGE_ID):
         log("Facebook: skipped (no FACEBOOK_PAGE_TOKEN / FACEBOOK_PAGE_ID)")
-        return
+        return None
     url = f"https://graph-video.facebook.com/{GRAPH}/{FB_PAGE_ID}/videos"
     for attempt in range(3):
         try:
@@ -520,30 +520,18 @@ def fb_upload(video, caption):
                                   files={"source": (os.path.basename(video), f, "video/mp4")}, timeout=600)
             if r.status_code == 200 and "id" in r.json():
                 log("Facebook: uploaded, video id", r.json()["id"])
-                return
+                return r.json()["id"]
             log("Facebook upload failed:", r.status_code, r.text[:400])
             if '"code":190' in r.text:
-                return  # token problem, retry is useless
+                return None  # token problem, retry is useless
         except Exception as e:
             log("Facebook exception:", e)
         time.sleep(15)
+    return None
 
 
-def _ig_try(video, caption):
+def _ig_wait_publish(cid):
     base = f"https://graph.facebook.com/{GRAPH}"
-    r = requests.post(f"{base}/{IG_USER_ID}/media", data={
-        "media_type": "REELS", "upload_type": "resumable", "caption": caption,
-        "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
-    if r.status_code != 200 or "id" not in r.json():
-        return False, f"container: {r.status_code} {r.text[:400]}"
-    cid = r.json()["id"]
-    size = os.path.getsize(video)
-    with open(video, "rb") as f:
-        r = requests.post(f"https://rupload.facebook.com/ig-api-upload/{GRAPH}/{cid}",
-                          headers={"Authorization": f"OAuth {FB_TOKEN}", "offset": "0",
-                                   "file_size": str(size)}, data=f, timeout=600)
-    if r.status_code != 200:
-        return False, f"upload: {r.status_code} {r.text[:400]}"
     for _ in range(60):  # up to ~10 min processing
         time.sleep(10)
         st = requests.get(f"{base}/{cid}", params={"fields": "status_code,status",
@@ -562,24 +550,81 @@ def _ig_try(video, caption):
     return False, f"publish: {r.status_code} {r.text[:400]}"
 
 
-def ig_upload(video, caption):
+def _ig_resumable(video, caption):
+    """Method 1: upload the file directly to Instagram (resumable upload)."""
+    base = f"https://graph.facebook.com/{GRAPH}"
+    r = requests.post(f"{base}/{IG_USER_ID}/media", data={
+        "media_type": "REELS", "upload_type": "resumable", "caption": caption,
+        "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
+    if r.status_code != 200 or "id" not in r.json():
+        return False, f"container: {r.status_code} {r.text[:400]}"
+    cid = r.json()["id"]
+    size = os.path.getsize(video)
+    with open(video, "rb") as f:
+        r = requests.post(f"https://rupload.facebook.com/ig-api-upload/{GRAPH}/{cid}",
+                          headers={"Authorization": f"OAuth {FB_TOKEN}", "offset": "0",
+                                   "file_size": str(size),
+                                   "Content-Type": "application/octet-stream"},
+                          data=f, timeout=600)
+    if r.status_code != 200:
+        return False, f"upload: {r.status_code} {r.text[:300]}"
+    return _ig_wait_publish(cid)
+
+
+def _fb_source_url(fb_video_id):
+    """Public mp4 address of the video we already posted on Facebook."""
+    base = f"https://graph.facebook.com/{GRAPH}"
+    for _ in range(30):  # up to ~5 min until Facebook has processed it
+        try:
+            j = requests.get(f"{base}/{fb_video_id}", params={"fields": "source",
+                             "access_token": FB_TOKEN}, timeout=60).json()
+            if j.get("source"):
+                return j["source"]
+        except Exception:
+            pass
+        time.sleep(10)
+    return None
+
+
+def _ig_from_url(video_url, caption):
+    """Method 2: Instagram downloads the video from a public address."""
+    base = f"https://graph.facebook.com/{GRAPH}"
+    r = requests.post(f"{base}/{IG_USER_ID}/media", data={
+        "media_type": "REELS", "video_url": video_url, "caption": caption,
+        "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
+    if r.status_code != 200 or "id" not in r.json():
+        return False, f"container: {r.status_code} {r.text[:400]}"
+    return _ig_wait_publish(r.json()["id"])
+
+
+def ig_upload(video, caption, fb_video_id=None):
     if not (FB_TOKEN and IG_USER_ID):
         log("Instagram: skipped (no FACEBOOK_PAGE_TOKEN / INSTAGRAM_USER_ID)")
         return
     try:
-        ok, info = _ig_try(video, caption)
+        ok, info = _ig_resumable(video, caption)
         if ok:
-            log("Instagram: published, media id", info)
+            log("Instagram: published (direct upload), media id", info)
             return
-        log("Instagram failed (full video):", info)
+        log("Instagram direct upload failed:", info)
         if '"code":190' in str(info):
             return
-        # fallback: shorter 88-second version (if full length is not accepted)
+        if fb_video_id:
+            src = _fb_source_url(fb_video_id)
+            if src:
+                ok, info = _ig_from_url(src, caption)
+                if ok:
+                    log("Instagram: published (via Facebook video), media id", info)
+                    return
+                log("Instagram via Facebook video failed:", info)
+            else:
+                log("Instagram: Facebook video address not available")
+        # last try: shorter 88-second version, direct upload
         short = video.replace(".mp4", "_ig.mp4")
         run(["ffmpeg", "-y", "-i", video, "-t", "88", "-af", "afade=t=out:st=86:d=2",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k",
              "-ar", "48000", "-movflags", "+faststart", short])
-        ok, info = _ig_try(short, caption)
+        ok, info = _ig_resumable(short, caption)
         log("Instagram (88s version):", "published " + str(info) if ok else "failed " + str(info))
         os.remove(short)
     except Exception as e:
@@ -591,8 +636,8 @@ def publish(video, caption_file):
         log("Publishing off (test run) - video only")
         return
     caption = open(caption_file, encoding="utf-8").read()
-    fb_upload(video, caption)
-    ig_upload(video, caption)
+    fb_id = fb_upload(video, caption)
+    ig_upload(video, caption, fb_id)
 
 # ------------------------------------------------------------------ builders
 def build_daily(element, d, idx):
