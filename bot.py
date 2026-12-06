@@ -33,6 +33,11 @@ MONTHLY_PART = os.getenv("MONTHLY_PART", "").strip()      # 1|2|3 (test, with MO
 ONLY = os.getenv("ONLY", "").strip().lower()              # e.g. "fire" or "aries" (test: one video)
 MONTHLY_ALSO_DAILY = os.getenv("MONTHLY_ALSO_DAILY", "0") == "1"
 DAY_OFFSET = int(os.getenv("DAY_OFFSET", "1"))            # 1 = make videos for tomorrow
+PUBLISH = os.getenv("PUBLISH", "1").strip().lower() in ("1", "yes", "true")
+FB_TOKEN = os.getenv("FACEBOOK_PAGE_TOKEN", "").strip()
+FB_PAGE_ID = os.getenv("FACEBOOK_PAGE_ID", "").strip()
+IG_USER_ID = os.getenv("INSTAGRAM_USER_ID", "").strip()
+GRAPH = os.getenv("GRAPH_VERSION", "v27.0").strip()
 
 W, H = 1080, 1920
 OUT = "out"
@@ -501,6 +506,94 @@ SUBSCRIBE = ("هذه التوقعات للترفيه فقط. إذا أعجبك �
              "في قناة أبراج أنتاركتيكا، واكتب لنا برجك في التعليقات.")
 
 
+
+# ------------------------------------------------------------------ publishing (Facebook / Instagram)
+def fb_upload(video, caption):
+    if not (FB_TOKEN and FB_PAGE_ID):
+        log("Facebook: skipped (no FACEBOOK_PAGE_TOKEN / FACEBOOK_PAGE_ID)")
+        return
+    url = f"https://graph-video.facebook.com/{GRAPH}/{FB_PAGE_ID}/videos"
+    for attempt in range(3):
+        try:
+            with open(video, "rb") as f:
+                r = requests.post(url, data={"description": caption, "access_token": FB_TOKEN},
+                                  files={"source": (os.path.basename(video), f, "video/mp4")}, timeout=600)
+            if r.status_code == 200 and "id" in r.json():
+                log("Facebook: uploaded, video id", r.json()["id"])
+                return
+            log("Facebook upload failed:", r.status_code, r.text[:400])
+            if '"code":190' in r.text:
+                return  # token problem, retry is useless
+        except Exception as e:
+            log("Facebook exception:", e)
+        time.sleep(15)
+
+
+def _ig_try(video, caption):
+    base = f"https://graph.facebook.com/{GRAPH}"
+    r = requests.post(f"{base}/{IG_USER_ID}/media", data={
+        "media_type": "REELS", "upload_type": "resumable", "caption": caption,
+        "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
+    if r.status_code != 200 or "id" not in r.json():
+        return False, f"container: {r.status_code} {r.text[:400]}"
+    cid = r.json()["id"]
+    size = os.path.getsize(video)
+    with open(video, "rb") as f:
+        r = requests.post(f"https://rupload.facebook.com/ig-api-upload/{GRAPH}/{cid}",
+                          headers={"Authorization": f"OAuth {FB_TOKEN}", "offset": "0",
+                                   "file_size": str(size)}, data=f, timeout=600)
+    if r.status_code != 200:
+        return False, f"upload: {r.status_code} {r.text[:400]}"
+    for _ in range(60):  # up to ~10 min processing
+        time.sleep(10)
+        st = requests.get(f"{base}/{cid}", params={"fields": "status_code,status",
+                                                   "access_token": FB_TOKEN}, timeout=60).json()
+        code = st.get("status_code")
+        if code == "FINISHED":
+            break
+        if code in ("ERROR", "EXPIRED"):
+            return False, f"processing: {st}"
+    else:
+        return False, "processing timeout"
+    r = requests.post(f"{base}/{IG_USER_ID}/media_publish",
+                      data={"creation_id": cid, "access_token": FB_TOKEN}, timeout=60)
+    if r.status_code == 200 and "id" in r.json():
+        return True, r.json()["id"]
+    return False, f"publish: {r.status_code} {r.text[:400]}"
+
+
+def ig_upload(video, caption):
+    if not (FB_TOKEN and IG_USER_ID):
+        log("Instagram: skipped (no FACEBOOK_PAGE_TOKEN / INSTAGRAM_USER_ID)")
+        return
+    try:
+        ok, info = _ig_try(video, caption)
+        if ok:
+            log("Instagram: published, media id", info)
+            return
+        log("Instagram failed (full video):", info)
+        if '"code":190' in str(info):
+            return
+        # fallback: shorter 88-second version (if full length is not accepted)
+        short = video.replace(".mp4", "_ig.mp4")
+        run(["ffmpeg", "-y", "-i", video, "-t", "88", "-af", "afade=t=out:st=86:d=2",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k",
+             "-ar", "48000", "-movflags", "+faststart", short])
+        ok, info = _ig_try(short, caption)
+        log("Instagram (88s version):", "published " + str(info) if ok else "failed " + str(info))
+        os.remove(short)
+    except Exception as e:
+        log("Instagram exception:", e)
+
+
+def publish(video, caption_file):
+    if not PUBLISH:
+        log("Publishing off (test run) - video only")
+        return
+    caption = open(caption_file, encoding="utf-8").read()
+    fb_upload(video, caption)
+    ig_upload(video, caption)
+
 # ------------------------------------------------------------------ builders
 def build_daily(element, d, idx):
     e = ELEMENTS[element]
@@ -549,9 +642,11 @@ def build_daily(element, d, idx):
     tags = " ".join("#برج_" + SIGNS[s][0] for s in e["signs"])
     caption = (f"{title}\n\n{e['emoji']} حظك اليوم {ar_date(d)} - {e['ar']}: {names}\n"
                f"للترفيه فقط ✨\n\n#أبراج #حظك_اليوم #الأبراج {tags} #antarticazodiac #horoscope")
-    with open(os.path.join(OUT, name_file + "_caption.txt"), "w", encoding="utf-8") as f:
+    cap_file = os.path.join(OUT, name_file + "_caption.txt")
+    with open(cap_file, "w", encoding="utf-8") as f:
         f.write(caption)
     log("Ready:", out)
+    publish(out, cap_file)
 
 
 def build_monthly(sign, d, idx):
@@ -604,9 +699,11 @@ def build_monthly(sign, d, idx):
     concat(parts, out)
     caption = (f"{title}\n\n{glyph} توقعات برج {name} لشهر {ar_month(y, m)}\nللترفيه فقط ✨\n\n"
                f"#أبراج #برج_{name} #توقعات_الشهر #الأبراج #antarticazodiac #horoscope")
-    with open(os.path.join(OUT, name_file + "_caption.txt"), "w", encoding="utf-8") as f:
+    cap_file = os.path.join(OUT, name_file + "_caption.txt")
+    with open(cap_file, "w", encoding="utf-8") as f:
         f.write(caption)
     log("Ready:", out)
+    publish(out, cap_file)
 
 
 # ------------------------------------------------------------------ main
