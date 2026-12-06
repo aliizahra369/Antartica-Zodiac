@@ -31,6 +31,8 @@ MODE = os.getenv("MODE", "auto").strip().lower()          # auto | daily | month
 FORCE_DATE = os.getenv("FORCE_DATE", "").strip()          # YYYY-MM-DD (test)
 MONTHLY_PART = os.getenv("MONTHLY_PART", "").strip()      # 1|2|3 (test, with MODE=monthly)
 ONLY = os.getenv("ONLY", "").strip().lower()              # e.g. "fire" or "aries" (test: one video)
+if ONLY in ("all", "alle", "*", "-", "كل", "الكل"):
+    ONLY = ""
 MONTHLY_ALSO_DAILY = os.getenv("MONTHLY_ALSO_DAILY", "0") == "1"
 DAY_OFFSET = int(os.getenv("DAY_OFFSET", "1"))            # 1 = make videos for tomorrow
 PUBLISH = os.getenv("PUBLISH", "1").strip().lower() in ("1", "yes", "true")
@@ -553,22 +555,37 @@ def _ig_wait_publish(cid):
 def _ig_resumable(video, caption):
     """Method 1: upload the file directly to Instagram (resumable upload)."""
     base = f"https://graph.facebook.com/{GRAPH}"
-    r = requests.post(f"{base}/{IG_USER_ID}/media", data={
-        "media_type": "REELS", "upload_type": "resumable", "caption": caption,
-        "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
-    if r.status_code != 200 or "id" not in r.json():
-        return False, f"container: {r.status_code} {r.text[:400]}"
-    cid = r.json()["id"]
     size = os.path.getsize(video)
-    with open(video, "rb") as f:
-        r = requests.post(f"https://rupload.facebook.com/ig-api-upload/{GRAPH}/{cid}",
-                          headers={"Authorization": f"OAuth {FB_TOKEN}", "offset": "0",
-                                   "file_size": str(size),
-                                   "Content-Type": "application/octet-stream"},
-                          data=f, timeout=600)
-    if r.status_code != 200:
-        return False, f"upload: {r.status_code} {r.text[:300]}"
-    return _ig_wait_publish(cid)
+    last = ""
+    for up_url in ("https://rupload.facebook.com/ig-api-upload/{cid}",
+                   "https://rupload.facebook.com/ig-api-upload/" + GRAPH + "/{cid}"):
+        r = requests.post(f"{base}/{IG_USER_ID}/media", data={
+            "media_type": "REELS", "upload_type": "resumable", "caption": caption,
+            "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
+        if r.status_code != 200 or "id" not in r.json():
+            return False, f"container: {r.status_code} {r.text[:400]}"
+        cid = r.json()["id"]
+        with open(video, "rb") as f:
+            r = requests.post(up_url.format(cid=cid),
+                              headers={"Authorization": f"OAuth {FB_TOKEN}", "offset": "0",
+                                       "file_size": str(size)},
+                              data=f, timeout=600)
+        if r.status_code == 200:
+            return _ig_wait_publish(cid)
+        last = f"upload: {r.status_code} {r.text[:300]}"
+    return False, last
+
+
+def ig_copy(video):
+    """Instagram needs: no edit lists, moov first, closed GOP, AAC 48 kHz 128k."""
+    out = video.replace(".mp4", "_ig.mp4")
+    run(["ffmpeg", "-y", "-i", video,
+         "-c:v", "libx264", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+         "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-flags", "+cgop",
+         "-preset", "veryfast", "-crf", "23", "-maxrate", "8M", "-bufsize", "16M",
+         "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+         "-movflags", "+faststart", "-use_editlist", "0", out])
+    return out
 
 
 def _fb_source_url(fb_video_id):
@@ -601,8 +618,11 @@ def ig_upload(video, caption, fb_video_id=None):
     if not (FB_TOKEN and IG_USER_ID):
         log("Instagram: skipped (no FACEBOOK_PAGE_TOKEN / INSTAGRAM_USER_ID)")
         return
+    igv = None
     try:
-        ok, info = _ig_resumable(video, caption)
+        igv = ig_copy(video)
+        log("Instagram: compatible copy ready (%.1f MB)" % (os.path.getsize(igv) / 1e6))
+        ok, info = _ig_resumable(igv, caption)
         if ok:
             log("Instagram: published (direct upload), media id", info)
             return
@@ -619,16 +639,11 @@ def ig_upload(video, caption, fb_video_id=None):
                 log("Instagram via Facebook video failed:", info)
             else:
                 log("Instagram: Facebook video address not available")
-        # last try: shorter 88-second version, direct upload
-        short = video.replace(".mp4", "_ig.mp4")
-        run(["ffmpeg", "-y", "-i", video, "-t", "88", "-af", "afade=t=out:st=86:d=2",
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k",
-             "-ar", "48000", "-movflags", "+faststart", short])
-        ok, info = _ig_resumable(short, caption)
-        log("Instagram (88s version):", "published " + str(info) if ok else "failed " + str(info))
-        os.remove(short)
     except Exception as e:
         log("Instagram exception:", e)
+    finally:
+        if igv and os.path.exists(igv):
+            os.remove(igv)
 
 
 def publish(video, caption_file):
