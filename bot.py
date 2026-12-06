@@ -40,6 +40,11 @@ FB_TOKEN = os.getenv("FACEBOOK_PAGE_TOKEN", "").strip()
 FB_PAGE_ID = os.getenv("FACEBOOK_PAGE_ID", "").strip()
 IG_USER_ID = os.getenv("INSTAGRAM_USER_ID", "").strip()
 GRAPH = os.getenv("GRAPH_VERSION", "v27.0").strip()
+# Public GitHub Pages repo (same as the news bot) - Instagram downloads the video from there
+REELS_TOKEN = os.getenv("REELS_TOKEN", "").strip()
+REELS_REPO = os.getenv("REELS_REPO", "aliizahra369/ANTARTICA-REELS").strip()
+REELS_PAGES = os.getenv("REELS_PAGES", "https://aliizahra369.github.io/ANTARTICA-REELS").strip()
+REELS_DIR = "zodiac"   # own folder, so the news bot's cleanup never touches these files
 
 W, H = 1080, 1920
 OUT = "out"
@@ -614,6 +619,62 @@ def _ig_from_url(video_url, caption):
     return _ig_wait_publish(r.json()["id"])
 
 
+def _gh(method, path, **kw):
+    return requests.request(method, f"https://api.github.com/repos/{REELS_REPO}/{path}",
+                            headers={"Authorization": f"Bearer {REELS_TOKEN}",
+                                     "Accept": "application/vnd.github+json"}, timeout=180, **kw)
+
+
+def _ig_via_github_pages(video, caption):
+    """Method used by the news bot (works): put the video on GitHub Pages, give the URL to Instagram."""
+    import base64
+    name = datetime.now(timezone.utc).strftime("zodiac_%Y%m%d_%H%M%S.mp4")
+    path = f"contents/{REELS_DIR}/{name}"
+    content = base64.b64encode(open(video, "rb").read()).decode()
+    r = _gh("PUT", path, json={"message": f"add {name}", "content": content})
+    if r.status_code not in (200, 201):
+        return False, f"GitHub upload: {r.status_code} {r.text[:300]}"
+    sha = r.json().get("content", {}).get("sha")
+    url = f"{REELS_PAGES}/{REELS_DIR}/{name}"
+    size = os.path.getsize(video)
+    try:
+        ok = False
+        for _ in range(42):  # wait until GitHub Pages serves the file (max ~7 min)
+            time.sleep(10)
+            try:
+                h = requests.head(url, timeout=20, allow_redirects=True)
+                if h.status_code == 200 and int(h.headers.get("Content-Length", "0") or 0) >= size * 0.9:
+                    ok = True
+                    break
+            except Exception:
+                pass
+        if not ok:
+            return False, f"GitHub Pages did not publish the file in time: {url}"
+        log("Instagram: video is public at", url)
+        last = ""
+        for attempt in (1, 2):   # Meta sometimes fails once, then works a minute later
+            r = requests.post(f"https://graph.facebook.com/{GRAPH}/{IG_USER_ID}/media", data={
+                "media_type": "REELS", "video_url": url, "caption": caption,
+                "share_to_feed": "true", "access_token": FB_TOKEN}, timeout=60)
+            if r.status_code == 200 and "id" in r.json():
+                ok, info = _ig_wait_publish(r.json()["id"])
+                if ok:
+                    return True, info
+                last = info
+            else:
+                last = f"container: {r.status_code} {r.text[:300]}"
+            log(f"Instagram (GitHub Pages) attempt {attempt} failed:", last)
+            if attempt == 1:
+                time.sleep(60)
+        return False, last
+    finally:
+        try:
+            if sha:
+                _gh("DELETE", path, json={"message": f"remove {name}", "sha": sha})
+        except Exception as e:
+            log("GitHub cleanup skipped:", e)
+
+
 def ig_upload(video, caption, fb_video_id=None):
     if not (FB_TOKEN and IG_USER_ID):
         log("Instagram: skipped (no FACEBOOK_PAGE_TOKEN / INSTAGRAM_USER_ID)")
@@ -622,6 +683,16 @@ def ig_upload(video, caption, fb_video_id=None):
     try:
         igv = ig_copy(video)
         log("Instagram: compatible copy ready (%.1f MB)" % (os.path.getsize(igv) / 1e6))
+        if REELS_TOKEN:
+            ok, info = _ig_via_github_pages(igv, caption)
+            if ok:
+                log("Instagram: published (GitHub Pages), media id", info)
+                return
+            log("Instagram GitHub Pages method failed:", info)
+            if '"code":190' in str(info):
+                return
+        else:
+            log("Instagram: no REELS_TOKEN - GitHub Pages method skipped")
         ok, info = _ig_resumable(igv, caption)
         if ok:
             log("Instagram: published (direct upload), media id", info)
@@ -809,3 +880,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+   
