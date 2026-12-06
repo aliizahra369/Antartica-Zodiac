@@ -55,6 +55,7 @@ jobs:
           FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          REELS_TOKEN: ${{ secrets.REELS_TOKEN }}
         run: python bot.py
 
       - name: Upload videos
