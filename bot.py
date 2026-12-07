@@ -96,6 +96,293 @@ def log(*a):
     print(time.strftime("[%H:%M:%S]"), *a, flush=True)
 
 
+# ------------------------------------------------------------------ real sky (planet positions)
+# Algorithm: Paul Schlyter, "How to compute planetary positions" (about 1-2 arc minutes accuracy).
+# Tropical zodiac, ecliptic of date. No extra library needed.
+RAD = math.pi / 180
+
+
+def _rev(x):
+    return x % 360.0
+
+
+def _dnum(dt):
+    y, m, D = dt.year, dt.month, dt.day
+    ut = dt.hour + dt.minute / 60.0
+    return 367 * y - 7 * (y + (m + 9) // 12) // 4 + 275 * m // 9 + D - 730530 + ut / 24.0
+
+
+def _kepler(M, e):
+    M = M * RAD
+    E = M + e * math.sin(M) * (1 + e * math.cos(M))
+    for _ in range(12):
+        E = E - (E - e * math.sin(E) - M) / (1 - e * math.cos(E))
+    return E
+
+
+def _elements(name, d):
+    if name == "sun":
+        return (0.0, 0.0, 282.9404 + 4.70935e-5 * d, 1.0, 0.016709 - 1.151e-9 * d, 356.0470 + 0.9856002585 * d)
+    if name == "moon":
+        return (125.1228 - 0.0529538083 * d, 5.1454, 318.0634 + 0.1643573223 * d, 60.2666, 0.054900,
+                115.3654 + 13.0649929509 * d)
+    if name == "mercury":
+        return (48.3313 + 3.24587e-5 * d, 7.0047 + 5.00e-8 * d, 29.1241 + 1.01444e-5 * d, 0.387098,
+                0.205635 + 5.59e-10 * d, 168.6562 + 4.0923344368 * d)
+    if name == "venus":
+        return (76.6799 + 2.46590e-5 * d, 3.3946 + 2.75e-8 * d, 54.8910 + 1.38374e-5 * d, 0.723330,
+                0.006773 - 1.302e-9 * d, 48.0052 + 1.6021302244 * d)
+    if name == "mars":
+        return (49.5574 + 2.11081e-5 * d, 1.8497 - 1.78e-8 * d, 286.5016 + 2.92961e-5 * d, 1.523688,
+                0.093405 + 2.516e-9 * d, 18.6021 + 0.5240207766 * d)
+    if name == "jupiter":
+        return (100.4542 + 2.76854e-5 * d, 1.3030 - 1.557e-7 * d, 273.8777 + 1.64505e-5 * d, 5.20256,
+                0.048498 + 4.469e-9 * d, 19.8950 + 0.0830853001 * d)
+    if name == "saturn":
+        return (113.6634 + 2.38980e-5 * d, 2.4886 - 1.081e-7 * d, 339.3939 + 2.97661e-5 * d, 9.55475,
+                0.055546 - 9.499e-9 * d, 316.9670 + 0.0334442282 * d)
+    raise ValueError(name)
+
+
+def _helio(name, d):
+    N, i, w, a, e, M = _elements(name, d)
+    E = _kepler(M, e)
+    xv = a * (math.cos(E) - e)
+    yv = a * math.sqrt(1 - e * e) * math.sin(E)
+    v = math.atan2(yv, xv) / RAD
+    r = math.hypot(xv, yv)
+    N, i, vw = N * RAD, i * RAD, (v + w) * RAD
+    x = r * (math.cos(N) * math.cos(vw) - math.sin(N) * math.sin(vw) * math.cos(i))
+    y = r * (math.sin(N) * math.cos(vw) + math.cos(N) * math.sin(vw) * math.cos(i))
+    z = r * (math.sin(vw) * math.sin(i))
+    return x, y, z
+
+
+def sun_lon(d):
+    N, i, w, a, e, M = _elements("sun", d)
+    E = _kepler(M, e)
+    xv = math.cos(E) - e
+    yv = math.sqrt(1 - e * e) * math.sin(E)
+    v = math.atan2(yv, xv) / RAD
+    return _rev(v + w), math.hypot(xv, yv)
+
+
+def moon_lon(d):
+    N, i, w, a, e, M = _elements("moon", d)
+    E = _kepler(M, e)
+    xv = a * (math.cos(E) - e)
+    yv = a * math.sqrt(1 - e * e) * math.sin(E)
+    v = math.atan2(yv, xv) / RAD
+    r = math.hypot(xv, yv)
+    Nr, ir, vw = N * RAD, i * RAD, (v + w) * RAD
+    x = r * (math.cos(Nr) * math.cos(vw) - math.sin(Nr) * math.sin(vw) * math.cos(ir))
+    y = r * (math.sin(Nr) * math.cos(vw) + math.cos(Nr) * math.sin(vw) * math.cos(ir))
+    lon = math.atan2(y, x) / RAD
+    Ms = _rev(356.0470 + 0.9856002585 * d)
+    ws = 282.9404 + 4.70935e-5 * d
+    Mm = _rev(M)
+    Ls = Ms + ws
+    Lm = Mm + w + N
+    D = Lm - Ls
+    F = Lm - N
+    s = lambda deg: math.sin(deg * RAD)
+    lon += (-1.274 * s(Mm - 2 * D) + 0.658 * s(2 * D) - 0.186 * s(Ms) - 0.059 * s(2 * Mm - 2 * D)
+            - 0.057 * s(Mm - 2 * D + Ms) + 0.053 * s(Mm + 2 * D) + 0.046 * s(2 * D - Ms)
+            + 0.041 * s(Mm - Ms) - 0.035 * s(D) - 0.031 * s(Mm + Ms) - 0.015 * s(2 * F - 2 * D)
+            + 0.011 * s(Mm - 4 * D))
+    return _rev(lon)
+
+
+def planet_lon(name, d):
+    x, y, z = _helio(name, d)
+    if name in ("jupiter", "saturn"):
+        lon = math.atan2(y, x) / RAD
+        r = math.sqrt(x * x + y * y + z * z)
+        lat = math.asin(z / r) / RAD
+        Mj = _rev(19.8950 + 0.0830853001 * d)
+        Msa = _rev(316.9670 + 0.0334442282 * d)
+        s = lambda deg: math.sin(deg * RAD)
+        c = lambda deg: math.cos(deg * RAD)
+        if name == "jupiter":
+            lon += (-0.332 * s(2 * Mj - 5 * Msa - 67.6) - 0.056 * s(2 * Mj - 2 * Msa + 21)
+                    + 0.042 * s(3 * Mj - 5 * Msa + 21) - 0.036 * s(Mj - 2 * Msa) + 0.022 * c(Mj - Msa)
+                    + 0.023 * s(2 * Mj - 3 * Msa + 52) - 0.016 * s(Mj - 5 * Msa - 69))
+        else:
+            lon += (0.812 * s(2 * Mj - 5 * Msa - 67.6) - 0.229 * c(2 * Mj - 4 * Msa - 2)
+                    + 0.119 * s(Mj - 2 * Msa - 3) + 0.046 * s(2 * Mj - 6 * Msa - 69)
+                    + 0.014 * s(Mj - 3 * Msa + 32))
+        x = r * math.cos(lon * RAD) * math.cos(lat * RAD)
+        y = r * math.sin(lon * RAD) * math.cos(lat * RAD)
+    slon, sr = sun_lon(d)
+    xs, ys = sr * math.cos(slon * RAD), sr * math.sin(slon * RAD)
+    return _rev(math.atan2(y + ys, x + xs) / RAD)
+
+
+def body_lon(name, d):
+    if name == "sun":
+        return sun_lon(d)[0]
+    if name == "moon":
+        return moon_lon(d)
+    return planet_lon(name, d)
+
+
+# ------------------------------------------------------------------ Arabic description
+SIGNS_AR = ["الحمل", "الثور", "الجوزاء", "السرطان", "الأسد", "العذراء",
+            "الميزان", "العقرب", "القوس", "الجدي", "الدلو", "الحوت"]
+SIGNS_KEY = ["aries", "taurus", "gemini", "cancer", "leo", "virgo",
+             "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"]
+BODIES = ["sun", "moon", "mercury", "venus", "mars", "jupiter", "saturn"]
+BODY_AR = {"sun": "الشمس", "moon": "القمر", "mercury": "عطارد", "venus": "الزهرة",
+           "mars": "المريخ", "jupiter": "المشتري", "saturn": "زحل"}
+BODY_GLYPH = {"sun": "☉", "moon": "☽", "mercury": "☿", "venus": "♀", "mars": "♂",
+              "jupiter": "♃", "saturn": "♄"}
+
+
+FEMININE = ("sun", "venus")
+
+
+def _v(p, masc, fem):
+    return fem if p in FEMININE else masc
+
+
+def sign_of(lon):
+    return int(lon // 30) % 12
+
+
+def _delta(a, b):
+    return (b - a + 540) % 360 - 180
+
+
+def moon_phase(elong):
+    e = elong % 360
+    if e < 12 or e >= 348:
+        return "محاق (قمر جديد)"
+    if e < 80:
+        return "هلال متزايد"
+    if e < 100:
+        return "تربيع أول"
+    if e < 168:
+        return "أحدب متزايد"
+    if e < 192:
+        return "بدر (قمر مكتمل)"
+    if e < 260:
+        return "أحدب متناقص"
+    if e < 280:
+        return "تربيع أخير"
+    return "هلال متناقص"
+
+
+def _noon_d(day, utc_hour=9):
+    # 09:00 UTC = 12:00 Damascus
+    return _dnum(datetime(day.year, day.month, day.day, utc_hour))
+
+
+def day_sky(day, utc_hour=9):
+    """Facts for one day (default: noon Damascus = 09:00 UTC)."""
+    d = _noon_d(day, utc_hour)
+    info = {"date": day.isoformat(), "bodies": {}, "retro": [], "ingress": [], "moon_change": None}
+    for b in BODIES:
+        lon = body_lon(b, d)
+        info["bodies"][b] = {"lon": round(lon, 2), "sign": SIGNS_KEY[sign_of(lon)],
+                             "sign_ar": SIGNS_AR[sign_of(lon)]}
+        if b not in ("sun", "moon"):
+            if _delta(body_lon(b, d - 0.5), body_lon(b, d + 0.5)) < 0:
+                info["retro"].append(b)
+        if b != "moon":
+            s0, s1 = sign_of(body_lon(b, d - 12 / 24)), sign_of(body_lon(b, d + 12 / 24))
+            if s0 != s1:
+                info["ingress"].append((b, SIGNS_AR[s1]))
+    elong = _rev(body_lon("moon", d) - body_lon("sun", d))
+    info["moon_elong"] = round(elong, 1)
+    info["moon_phase"] = moon_phase(elong)
+    m0 = sign_of(body_lon("moon", _noon_d(day, 0) - 3 / 24))     # 00:00 Damascus
+    m1 = sign_of(body_lon("moon", _noon_d(day, 0) + 21 / 24))    # 24:00 Damascus
+    if m0 != m1:
+        info["moon_change"] = (SIGNS_AR[m0], SIGNS_AR[m1])
+    return info
+
+
+def day_sky_text(info):
+    b = info["bodies"]
+    lines = [f"الشمس في برج {b['sun']['sign_ar']}."]
+    if info["moon_change"]:
+        lines.append(f"القمر ينتقل اليوم من برج {info['moon_change'][0]} إلى برج {info['moon_change'][1]}، "
+                     f"وطوره {info['moon_phase']}.")
+    else:
+        lines.append(f"القمر في برج {b['moon']['sign_ar']}، وطوره {info['moon_phase']}.")
+    for p in ("mercury", "venus", "mars", "jupiter", "saturn"):
+        t = f"{BODY_AR[p]} في برج {b[p]['sign_ar']}"
+        if p in info["retro"]:
+            t += " وهو متراجع" if p not in FEMININE else " وهي متراجعة"
+        lines.append(t + ".")
+    for p, s in info["ingress"]:
+        lines.append(f"حدث مهم: {BODY_AR[p]} {_v(p, 'يدخل', 'تدخل')} اليوم برج {s}.")
+    return "\n".join(lines)
+
+
+def day_sky_short(info):
+    """3-4 short lines for the screen."""
+    b = info["bodies"]
+    out = [(BODY_GLYPH["sun"], f"الشمس في برج {b['sun']['sign_ar']}"),
+           (BODY_GLYPH["moon"], f"القمر في برج {b['moon']['sign_ar']}"),
+           (BODY_GLYPH["moon"], f"طور القمر: {info['moon_phase'].split(' (')[0]}")]
+    for p, s in info["ingress"]:
+        out.append((BODY_GLYPH[p], f"{BODY_AR[p]} {_v(p, 'يدخل', 'تدخل')} برج {s}"))
+    for p in info["retro"]:
+        out.append((BODY_GLYPH[p], f"{BODY_AR[p]} {_v(p, 'متراجع', 'متراجعة')} في برج {b[p]['sign_ar']}"))
+    return out[:6]
+
+
+def _lunation_sign(day, target):
+    """Moon sign at the exact moment of the new (0) / full (180) moon during that Damascus day."""
+    a = _noon_d(day, 0) - 3 / 24          # 00:00 Damascus
+    b = a + 1.0                           # 24:00 Damascus
+    f = lambda t: _delta(target, _rev(body_lon("moon", t) - body_lon("sun", t)))
+    for _ in range(40):
+        m = (a + b) / 2
+        if f(a) * f(m) <= 0:
+            b = m
+        else:
+            a = m
+    return SIGNS_AR[sign_of(body_lon("moon", (a + b) / 2))]
+
+
+def month_events(year, month):
+    """Ingresses, retrograde stations, new and full moons inside one month."""
+    first = date(year, month, 1)
+    nxt = date(year + (month == 12), month % 12 + 1, 1)
+    ev = []
+    prev = None
+    dd = first - timedelta(days=1)
+    while dd < nxt:
+        info = day_sky(dd, 21)        # end of the day (24:00 Damascus) -> event is dated on the right day
+        if prev and dd >= first:
+            for p in BODIES[2:] + ["sun"]:
+                if info["bodies"][p]["sign"] != prev["bodies"][p]["sign"]:
+                    ev.append((dd, f"{BODY_AR[p]} {_v(p, 'يدخل', 'تدخل')} برج {info['bodies'][p]['sign_ar']}"))
+            for p in BODIES[2:]:
+                was, now = p in prev["retro"], p in info["retro"]
+                if now and not was:
+                    ev.append((dd, f"{BODY_AR[p]} {_v(p, 'يبدأ', 'تبدأ')} التراجع في برج {info['bodies'][p]['sign_ar']}"))
+                if was and not now:
+                    ev.append((dd, f"{BODY_AR[p]} {_v(p, 'ينهي التراجع ويعود مستقيماً', 'تنهي التراجع وتعود مستقيمة')} في برج {info['bodies'][p]['sign_ar']}"))
+            e0, e1 = prev["moon_elong"], info["moon_elong"]
+            if e1 < e0:   # wrapped past 360 -> new moon
+                ev.append((dd, f"قمر جديد (محاق) في برج {_lunation_sign(dd, 0)}"))
+            if e0 < 180 <= e1:
+                ev.append((dd, f"بدر (قمر مكتمل) في برج {_lunation_sign(dd, 180)}"))
+        prev = info
+        dd += timedelta(days=1)
+    return ev
+
+
+def month_events_text(year, month):
+    ev = month_events(year, month)
+    if not ev:
+        return ""
+    return "\n".join(f"- يوم {d.day}: {t}" for d, t in ev)
+
+
 # ------------------------------------------------------------------ dates
 def today_damascus():
     if FORCE_DATE:
@@ -203,7 +490,12 @@ STYLE = """أنت كاتب أبراج محترف لقناة "Antartica Zodiac" (
 هذا المحتوى للترفيه فقط."""
 
 
-def prompt_daily(element, d):
+SKY_RULES = """استعمل البيانات الفلكية الحقيقية أدناه (محسوبة لمواقع الكواكب الفعلية) أساساً للتوقعات:
+اذكر في كل برج تأثيراً واحداً أو اثنين من هذه الحركات بشكل طبيعي (مثلاً: الزهرة للحب، عطارد للتواصل والعمل والسفر،
+المريخ للطاقة، المشتري للحظ والفرص، زحل للمسؤوليات، القمر للمشاعر)، ولا تخترع حدثاً فلكياً غير موجود في البيانات."""
+
+
+def prompt_daily(element, d, sky_txt=""):
     signs = ELEMENTS[element]["signs"]
     names = "، ".join(SIGNS[s][0] for s in signs)
     keys = ", ".join(signs)
@@ -211,9 +503,11 @@ def prompt_daily(element, d):
 
 اكتب توقعات يوم {ar_date(d)} للأبراج: {names}.
 لكل برج اكتب فقرات قصيرة (جملتان إلى ثلاث جمل لكل قسم)، حتى يكون كل برج حوالي دقيقة عند القراءة.
+{(SKY_RULES + chr(10) + "السماء اليوم:" + chr(10) + sky_txt) if sky_txt else ""}
 
 أعد JSON بهذا الشكل بالضبط، والمفاتيح بالإنجليزية كما هي ({keys}):
 {{
+  "sky": "فقرة من جملتين أو ثلاث تشرح للمشاهد حركة السماء اليوم بلغة بسيطة وجذابة (بدون تفاصيل الأبراج)",
   "signs": {{
     "<key>": {{
       "energy": "الطاقة العامة لليوم",
@@ -228,15 +522,17 @@ def prompt_daily(element, d):
 }}"""
 
 
-def prompt_monthly(sign, y, m):
+def prompt_monthly(sign, y, m, events_txt=""):
     name = SIGNS[sign][0]
     return f"""{STYLE}
 
 اكتب توقعات برج {name} لشهر {ar_month(y, m)} بالتفصيل.
 كل قسم من ثلاث إلى أربع جمل.
+{(SKY_RULES + chr(10) + "أهم أحداث السماء في هذا الشهر (حقيقية، مع الأيام):" + chr(10) + events_txt + chr(10) + "اذكر الأيام المهمة لبرج " + name + " حيث يناسب ذلك.") if events_txt else ""}
 
 أعد JSON بهذا الشكل بالضبط:
 {{
+  "sky": "فقرة من ثلاث جمل تلخص أهم حركات الكواكب هذا الشهر وتأثيرها العام على برج {name}، مع ذكر الأيام",
   "energy": "الطاقة العامة للشهر",
   "love_married": "الحب للمتزوجين",
   "love_single": "الحب للعزاب",
@@ -450,6 +746,59 @@ def slide_text(path, sign, heading, body, seed):
         y += lh
     brand_footer(img)
     img.save(path)
+
+
+def slide_sky(path, c1, c2, title, lines, seed, glyph=None):
+    """'Sky today' slide: planet glyph + Arabic line, one per row."""
+    img = star_background(c1, c2, seed)
+    card = Image.new("RGBA", (W - 100, H - 520), (5, 4, 20, 170))
+    img.paste(card, (50, 300), card)
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([50, 300, W - 50, H - 220], radius=40, outline=GOLD, width=4)
+    if glyph:
+        fg = find_font(SYM, 90)
+        bb = d.textbbox((0, 0), glyph, font=fg)
+        d.text((W / 2 - (bb[2] - bb[0]) / 2 - bb[0], 140), glyph, font=fg, fill=LIGHT_GOLD)
+    draw_center(d, 360, title, find_font(AR_BOLD, 74), GOLD)
+    d.line([W / 2 - 160, 470, W / 2 + 160, 470], fill=GOLD, width=3)
+    fa, fs = find_font(AR_REG, 52), find_font(SYM, 60)
+    kw = ar_kwargs()
+    y = 560
+    step = min(150, int((H - 300 - 560) / max(1, len(lines))))
+    for g, t in lines:
+        size = 52
+        while True:
+            fa = find_font(AR_REG, size)
+            tw = text_w(d, t, fa, **kw)
+            gw = text_w(d, g, fs)
+            total = tw + 30 + gw
+            if total <= W - 200 or size <= 32:
+                break
+            size -= 2
+        x0 = (W - total) // 2
+        d.text((x0, y), t, font=fa, fill=WHITE, **kw)                 # text left
+        d.text((x0 + tw + 30, y - 4), g, font=fs, fill=LIGHT_GOLD)    # glyph right (RTL start)
+        y += step
+    brand_footer(img)
+    img.save(path)
+
+
+def sky_for_day(d):
+    try:
+        info = day_sky(d)
+        return info, day_sky_text(info)
+    except Exception as e:
+        log("Sky calculation skipped:", e)
+        return None, ""
+
+
+def sky_for_month(y, m):
+    try:
+        ev = month_events(y, m)
+        return ev, "\n".join(f"- يوم {dd.day}: {t}" for dd, t in ev)
+    except Exception as e:
+        log("Month sky calculation skipped:", e)
+        return [], ""
 
 
 # ------------------------------------------------------------------ TTS & video
@@ -729,7 +1078,10 @@ def publish(video, caption_file):
 def build_daily(element, d, idx):
     e = ELEMENTS[element]
     log("Daily video:", element)
-    data = ask_ai(prompt_daily(element, d))
+    sky_info, sky_txt = sky_for_day(d)
+    if sky_txt:
+        log("Sky today:", sky_txt.replace("\n", " | "))
+    data = ask_ai(prompt_daily(element, d, sky_txt))
     work = os.path.join(TMP, f"daily_{element}")
     os.makedirs(work, exist_ok=True)
     seed = d.toordinal() * 10 + idx
@@ -741,6 +1093,13 @@ def build_daily(element, d, idx):
     slide_intro(img, "حظك اليوم", e["ar"], ar_date(d), element, seed)
     intro_txt = f"أهلاً بكم في أبراج أنتاركتيكا. هذه توقعات {e['ar']}: {names}، ليوم {ar_date(d)}."
     make_segment(img, intro_txt, f"{work}/00.mp4"); parts.append(f"{work}/00.mp4")
+
+    sky_say = (data.get("sky") or "").strip()
+    if sky_info and sky_say:
+        img = f"{work}/00b.png"
+        slide_sky(img, e["c1"], e["c2"], "السماء اليوم", day_sky_short(sky_info), seed, glyph="☉")
+        make_segment(img, "حركة السماء اليوم. " + sky_say, f"{work}/00b.mp4")
+        parts.append(f"{work}/00b.mp4")
 
     n = 1
     for s in e["signs"]:
@@ -771,7 +1130,11 @@ def build_daily(element, d, idx):
     out = os.path.join(OUT, name_file + ".mp4")
     concat(parts, out)
     tags = " ".join("#برج_" + SIGNS[s][0] for s in e["signs"])
-    caption = (f"{title}\n\n{e['emoji']} حظك اليوم {ar_date(d)} - {e['ar']}: {names}\n"
+    sky_line = ""
+    if sky_info:
+        sky_line = (f"🌙 القمر في برج {sky_info['bodies']['moon']['sign_ar']} • "
+                    f"☀️ الشمس في برج {sky_info['bodies']['sun']['sign_ar']}\n")
+    caption = (f"{title}\n\n{e['emoji']} حظك اليوم {ar_date(d)} - {e['ar']}: {names}\n{sky_line}"
                f"للترفيه فقط ✨\n\n#أبراج #حظك_اليوم #الأبراج {tags} #antarticazodiac #horoscope")
     cap_file = os.path.join(OUT, name_file + "_caption.txt")
     with open(cap_file, "w", encoding="utf-8") as f:
@@ -784,7 +1147,8 @@ def build_monthly(sign, d, idx):
     y, m = target_month(d)
     name, glyph, element = SIGNS[sign]
     log("Monthly video:", sign, y, m)
-    data = ask_ai(prompt_monthly(sign, y, m))
+    events, events_txt = sky_for_month(y, m)
+    data = ask_ai(prompt_monthly(sign, y, m, events_txt))
     work = os.path.join(TMP, f"monthly_{sign}")
     os.makedirs(work, exist_ok=True)
     seed = d.toordinal() * 100 + idx
@@ -795,6 +1159,18 @@ def build_monthly(sign, d, idx):
     slide_sign(img, sign, f"توقعات شهر {ar_month(y, m)}", seed)
     make_segment(img, f"أهلاً بكم في أبراج أنتاركتيكا. توقعات برج {name} لشهر {AR_MONTHS_INTL[m-1]} {y}.",
                  f"{work}/00.mp4"); parts.append(f"{work}/00.mp4")
+    sky_say = (data.get("sky") or "").strip()
+    if events and sky_say:
+        glyph_of = {v: BODY_GLYPH[k] for k, v in BODY_AR.items()}
+        lines = []
+        for dd, t in events[:6]:
+            g = next((glyph_of[w] for w in glyph_of if t.startswith(w)), "☽")
+            lines.append((g, f"{dd.day} {AR_MONTHS_INTL[m-1]}: {t}"))
+        e_ = ELEMENTS[element]
+        img = f"{work}/00b.png"
+        slide_sky(img, e_["c1"], e_["c2"], "السماء هذا الشهر", lines, seed, glyph=glyph)
+        make_segment(img, "حركة الكواكب هذا الشهر. " + sky_say, f"{work}/00b.mp4")
+        parts.append(f"{work}/00b.mp4")
     sections = [("energy", "الطاقة العامة", "الطاقة العامة لهذا الشهر."),
                 ("love_married", "الحب للمتزوجين", "في الحب، للمتزوجين."),
                 ("love_single", "الحب للعزاب", "وللعزاب."),
@@ -880,4 +1256,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-   
