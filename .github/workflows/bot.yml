@@ -2,8 +2,8 @@ name: Zodiac Bot
 
 on:
   schedule:
-    # 17:17 UTC = 18:17 Berlin (winter) = 20:17 Damascus -> videos for tomorrow
-    - cron: "17 17 * * *"
+    # 03:07 UTC = 06:07 Damascus = 04:07 Berlin (winter) -> videos for TODAY
+    - cron: "7 3 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -51,6 +51,7 @@ jobs:
           MONTHLY_PART: ${{ github.event.inputs.monthly_part }}
           VOICE: "ar-SA-ZariyahNeural"
           MONTHLY_ALSO_DAILY: "0"
+          DAY_OFFSET: "0"
           PUBLISH: ${{ github.event.inputs.publish || 'yes' }}
           FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
@@ -65,4 +66,3 @@ jobs:
           name: zodiac-videos
           path: out/
           retention-days: 7
-          
