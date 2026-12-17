@@ -1,9 +1,12 @@
 name: Zodiac Bot
 
 on:
-  schedule:
-       # 17:07 UTC = 18:07 Berlin (winter) = 20:07 Damascus -> videos for TOMORROW
-    - cron: "7 17 * * *"
+  # GitHub's own schedule is OFF: it skipped or delayed most runs (Dec 2026).
+  # The run is started on time by cron-job.org (Europe/Berlin), which calls workflow_dispatch:
+  #   "Zodiac - Daily"  7 18 * * *  (18:07 Berlin) with mode=auto, publish=yes -> videos for TOMORROW
+  # To switch GitHub's schedule on again, remove the # in front of the 2 lines below.
+  # schedule:
+  #   - cron: "7 17 * * *"
   workflow_dispatch:
     inputs:
       mode:
